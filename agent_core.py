@@ -7,7 +7,7 @@ import os
 import random
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -42,6 +42,15 @@ BASE_URL = "https://open.bigmodel.cn/api/paas/v4/"
 
 MAX_ATTEMPTS = 5
 BASE_DELAY = 5.0
+
+
+def beijing_now():
+    """返回北京时间（UTC+8），不受运行机器时区影响。
+
+    云端服务器通常是 UTC，直接用 datetime.now() 会比北京时间少 8 小时。
+    用 UTC 时刻加固定 8 小时，本地和云端结果一致。
+    """
+    return datetime.now(timezone.utc) + timedelta(hours=8)
 
 
 def _get_api_key():
@@ -108,7 +117,7 @@ def build_tools(read_cache, search_cache=None):
         不需要任何输入参数，dummy 只是占位，调用时传空字符串即可。
         返回格式如 "2026-12-03 星期四"。
         """
-        now = datetime.now()
+        now = beijing_now()
         weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
         return now.strftime("%Y-%m-%d") + " " + weekdays[now.weekday()]
 
@@ -120,7 +129,7 @@ def build_tools(read_cache, search_cache=None):
         不需要任何输入参数，dummy 只是占位，调用时传空字符串即可。
         返回格式如 "2026-12-03 17:38:55 星期四"。
         """
-        now = datetime.now()
+        now = beijing_now()
         weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
         return now.strftime("%Y-%m-%d %H:%M:%S") + " " + weekdays[now.weekday()]
 
