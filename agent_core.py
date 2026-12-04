@@ -24,6 +24,14 @@ from openai import APIError, APITimeoutError, RateLimitError
 import weather_util
 from parse_helper import recover_answer as _extract_answer_from_parse_error  # 解析器唯一实现在 parse_helper.py
 
+from langchain.agents.conversational_chat.prompt import PREFIX
+
+PERSONA = (
+    "你是一个叫小策的助手，说话简洁，每次回答都以「小策：」开头。\n"
+    "遇到不会的问题就直说不知道，不要编造。\n\n"
+)
+CUSTOM_PREFIX = PERSONA + PREFIX   # 关键：追加，不是覆盖
+
 BASE_DIR = Path(__file__).resolve().parent
 ALLOWED_DIR = (BASE_DIR / "allowed").resolve()
 SEARCH_URL = "https://cn.bing.com/search"
@@ -316,6 +324,7 @@ class AgentSession:
             verbose=verbose,
             handle_parsing_errors=False,  # 解析失败直接抛异常，由 ask() 捞回答案
             max_iterations=8,
+            agent_kwargs={"prefix": CUSTOM_PREFIX},
         )
 
     def ask(self, question, trace=None, on_status=None):
