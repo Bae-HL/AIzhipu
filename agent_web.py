@@ -11,6 +11,7 @@
 import streamlit as st
 
 from agent_core import AgentSession
+import vision_util
 
 st.set_page_config(page_title="我的 Agent", page_icon="🤖", layout="wide")
 
@@ -44,17 +45,53 @@ with st.sidebar:
         "- get_current_date：取今天日期\n"
         "- get_current_time：查现在几点（时分秒 + 星期）\n"
         "- get_weather：查天气含明天预报（默认正定，也可指定城市）\n"
+        "- get_user_location：获取我的位置，并给出当地时间和天气\n"
         "- read_file：读白名单目录里的 .txt / .md\n"
         "- search_web：联网搜索（Bing，免费）— 问新闻、天气、最新事件时会自动调用"
     )
     st.divider()
     st.caption("提示：免费档 14:00-18:00 容易限流，程序会自动退避重试，失败也不会崩。")
+    st.caption("位置提示：本地运行时按 IP 定位到你自己；云端服务器运行时 IP 不准，请直接说城市名。")
+    st.divider()
+    st.subheader("📷 图片分析")
+    st.caption("上传图片，让 AI 识别内容 / 读文字 / 回答问题（智谱免费视觉模型）")
 
 
 # ---- 渲染历史消息 ----
 for role, content in st.session_state.messages:
     with st.chat_message(role):
         st.markdown(content)
+
+
+# ---- 图片上传与分析（独立于聊天，走视觉模型） ----
+with st.expander("📷 上传图片并分析（点击展开）", expanded=False):
+    uploaded = st.file_uploader(
+        "选择图片（png / jpg / jpeg / webp / gif / bmp，最大 15MB）",
+        type=["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+    )
+    img_question = st.text_input(
+        "想问图片什么问题？",
+        value=vision_util.DEFAULT_QUESTION,
+        help="留空则用默认：详细描述图片内容并识别文字",
+    )
+    if uploaded is not None:
+        st.image(uploaded, caption=f"已上传：{uploaded.name}", use_container_width=True)
+    if st.button("分析这张图片", type="primary", use_container_width=True):
+        if uploaded is None:
+            st.warning("请先选择一张图片。")
+        else:
+            with st.spinner("正在识别图片..."):
+                answer, err = vision_util.analyze_image(
+                    uploaded.getvalue(), img_question, uploaded.name
+                )
+            if err:
+                st.error(err)
+                st.session_state.messages.append(("assistant", f"图片分析失败：{err}"))
+            else:
+                st.markdown("**识别结果：**")
+                st.markdown(answer)
+                st.session_state.messages.append(("user", f"[图片] {uploaded.name}：{img_question}"))
+                st.session_state.messages.append(("assistant", answer))
 
 
 # ---- 输入框与回复 ----

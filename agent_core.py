@@ -22,13 +22,16 @@ import xml.etree.ElementTree as ET
 from openai import APIError, APITimeoutError, RateLimitError
 
 import weather_util
+import location_util
 from parse_helper import recover_answer as _extract_answer_from_parse_error  # 解析器唯一实现在 parse_helper.py
 
 from langchain.agents.conversational_chat.prompt import PREFIX
 
 PERSONA = (
     "你是一个叫小策的助手，说话简洁，每次回答都以「小策：」开头。\n"
-    "遇到不会的问题就直说不知道，不要编造。\n\n"
+    "遇到不会的问题就直说不知道，不要编造。\n"
+    "当用户问\"我在哪/我的位置/我这边天气/我这边几点\"时，先调用 get_user_location 获取位置，"
+    "再基于返回的位置、时间、天气信息回答。\n\n"
 )
 CUSTOM_PREFIX = PERSONA + PREFIX   # 关键：追加，不是覆盖
 
@@ -76,10 +79,12 @@ def _get_api_key():
     return os.getenv("ZHIPU_API_KEY")
 
 
-def build_tools(read_cache, search_cache=None):
-    """构造工具列表。read_cache / search_cache 由每个会话独立持有，避免多会话串数据。"""
+def build_tools(read_cache, search_cache=None, location_state=None):
+    """构造工具列表。read_cache / search_cache / location_state 由每个会话独立持有，避免多会话串数据。"""
     if search_cache is None:
         search_cache = {}
+    if location_state is None:
+        location_state = {}
 
     @tool
     def calculator(expression: str) -> str:
@@ -153,6 +158,58 @@ def build_tools(read_cache, search_cache=None):
         result = weather_util.get_weather_text(place)
         search_cache[key] = result
         return result + "\n\n（天气已查到。请立即基于以上内容回答用户，不要再次调用工具。）"
+
+    @tool
+    def get_user_location(city: str = "") -> str:
+        """
+        获取用户的当前位置，并一并给出当地时间和天气。
+        当用户问"我在哪""我的位置""我这边天气怎么样""我这边几点""根据我的位置说说"时使用。
+        city 参数可选：用户明确说了城市（如"我在北京"）就填城市名；留空则按 IP 自动定位。
+        只传城市名本身或留空，不要加解释文字、代码块、换行或引号。
+        重要：用户用中文说的城市名就原样传中文（如"正定"不要写成"Zhengding"）。
+        注意：如果用户明确指定了城市，以用户说的为准（IP 定位在云端服务器会不准）。
+        """
+        raw = (city or "").strip()
+        if "```" in raw:
+            raw = re.sub(r"```[a-zA-Z]*", "", raw).strip()
+        place = raw.splitlines()[0].strip() if raw else ""
+        if len(place) >= 2 and place[0] in ("'", '"') and place[-1] == place[0]:
+            place = place[1:-1].strip()
+        # 去掉模型常带的解释词
+        place = re.sub(r"^(我的位置是|用户在|位置：|城市：)", "", place).strip()
+
+        if place:
+            info = {"city": place, "region": "", "country": "中国", "ok": True}
+            source = "用户指定"
+        else:
+            info = location_util.locate_by_ip()
+            source = "IP 定位"
+            place = info.get("city") or info.get("region") or ""
+
+        location_state.update({"city": place, "region": info.get("region", ""),
+                               "country": info.get("country", ""), "source": source})
+
+        lines = [location_util.describe_location(
+            place, info.get("region", ""), info.get("country", ""), source)]
+
+        now = beijing_now()
+        weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+        lines.append(f"当前时间（北京时间 UTC+8）：{now.strftime('%Y-%m-%d %H:%M:%S')} {weekdays[now.weekday()]}")
+
+        if place:
+            try:
+                lines.append(weather_util.get_weather_text(place))
+            except Exception as e:
+                lines.append(f"天气暂时无法获取：{str(e)[:80]}")
+        else:
+            lines.append("无法确定城市，请让用户输入所在城市。")
+
+        if source == "IP 定位" and info.get("country") and "中国" not in info["country"]:
+            lines.append(
+                "提示：IP 定位到的是服务器所在地，可能不是用户真实位置。"
+                "如果用户在中国，请让用户明确说出城市，再按城市回答。"
+            )
+        return "\n".join(lines) + "\n\n（位置、时间、天气已给出。请立即基于以上内容回答用户，不要再调用工具。）"
 
     @tool
     def read_file(file_path: str) -> str:
@@ -266,7 +323,8 @@ def build_tools(read_cache, search_cache=None):
         except Exception as e:
             return f"搜索出错：{str(e)[:120]}"
 
-    return [calculator, get_current_date, get_current_time, get_weather, read_file, search_web]
+    return [calculator, get_current_date, get_current_time, get_weather,
+            get_user_location, read_file, search_web]
 
 
 class TraceHandler(BaseCallbackHandler):
@@ -316,6 +374,7 @@ class AgentSession:
             )
         self.read_cache = {}
         self.search_cache = {}
+        self.location_state = {}
         self.memory = ConversationBufferMemory(memory_key="chat_history", return_messages=True)
         llm = ChatOpenAI(
             model=model,
@@ -326,7 +385,7 @@ class AgentSession:
             max_retries=0,
         )
         self.agent = initialize_agent(
-            build_tools(self.read_cache, self.search_cache),
+            build_tools(self.read_cache, self.search_cache, self.location_state),
             llm,
             agent=AgentType.CONVERSATIONAL_REACT_DESCRIPTION,
             memory=self.memory,
@@ -405,3 +464,4 @@ class AgentSession:
         self.memory.clear()
         self.read_cache.clear()
         self.search_cache.clear()
+        self.location_state.clear()
