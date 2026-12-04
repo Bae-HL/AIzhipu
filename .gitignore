@@ -1,0 +1,19 @@
+# 密钥配置：本地 .env + 云端 secrets 都不能进 GitHub
+.env
+.streamlit/secrets.toml
+
+# 本地备份文件
+*_backup.py
+*_orig.py
+
+# 虚拟环境目录
+agent_env/
+
+# python缓存
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 日志
+*.log

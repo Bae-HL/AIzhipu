@@ -1,0 +1,11 @@
+# 云端部署依赖（Python 3.11）
+# 版本与你本地跑通的环境一致，避免 LangChain 1.x 旧 API 不兼容
+langchain==0.3.30
+langchain-core==0.3.86
+langchain-openai==0.3.35
+openai==2.54.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+requests==2.34.2
+httpx==0.29.0
+streamlit==1.68.0
