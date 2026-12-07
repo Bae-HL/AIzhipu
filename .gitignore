@@ -1,6 +1,8 @@
 # 密钥配置：本地 .env + 云端 secrets 都不能进 GitHub
 .env
 .streamlit/secrets.toml
+# 整个 .streamlit 目录不进 GitHub（里面只有 secrets.toml.example 模板，云端用平台 Secrets 配置）
+.streamlit/
 
 # 本地备份文件
 *_backup.py

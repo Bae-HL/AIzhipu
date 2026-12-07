@@ -24,11 +24,13 @@ from openai import APIError, APITimeoutError, RateLimitError
 import weather_util
 import location_util
 from parse_helper import recover_answer as _extract_answer_from_parse_error  # 解析器唯一实现在 parse_helper.py
+from parse_helper import looks_like_react_trace as _looks_like_react_trace  # 半截思考链检测
 
 from langchain.agents.conversational_chat.prompt import PREFIX
 
 PERSONA = (
     "你是一个叫小策的助手，说话简洁，每次回答都以「小策：」开头。\n"
+    "直接给出答案，不要复述我刚才问的话。\n"
     "遇到不会的问题就直说不知道，不要编造。\n"
     "当用户问\"我在哪/我的位置/我这边天气/我这边几点\"时，先调用 get_user_location 获取位置，"
     "再基于返回的位置、时间、天气信息回答。\n\n"
@@ -115,25 +117,39 @@ def build_tools(read_cache, search_cache=None, location_state=None):
             return f"计算出错：{str(e)}（收到={expr!r}）"
 
     @tool
-    def get_current_date(dummy: str = "") -> str:
+    def get_current_date(city: str = "") -> str:
         """
         获取今天的日期和星期几。
         当用户问"今天几号""今天日期""今天星期几"时使用本工具。
-        不需要任何输入参数，dummy 只是占位，调用时传空字符串即可。
-        返回格式如 "2026-12-03 星期四"。
+        可选 city：用户明确说了城市（如"纽约今天几号"）就填该城市名，返回当地日期；
+        留空则返回北京时间（UTC+8）的日期。
+        只传城市名本身或留空，不要加解释文字、代码块、换行或引号。
         """
+        place = location_util.clean_city(city)
+        if place:
+            text, tz_name, exact = location_util.local_time_text(place)
+            parts = text.split()
+            note = f"（{place}当地时间，{tz_name}）" if exact else f"（{place}：时区未收录，按北京时间估算）"
+            return parts[0] + " " + parts[2] + note
         now = beijing_now()
         weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
         return now.strftime("%Y-%m-%d") + " " + weekdays[now.weekday()]
 
     @tool
-    def get_current_time(dummy: str = "") -> str:
+    def get_current_time(city: str = "") -> str:
         """
         获取现在的精确时间，包括时、分、秒和星期几。
-        当用户问"现在几点""当前时间""现在什么时候""今天星期几"时使用本工具。
-        不需要任何输入参数，dummy 只是占位，调用时传空字符串即可。
-        返回格式如 "2026-12-03 17:38:55 星期四"。
+        当用户问"现在几点""当前时间""纽约几点""东京现在几点"时使用本工具。
+        可选 city：用户明确说了城市就填城市名，返回该城市当地时间；
+        留空则返回北京时间（UTC+8）。
+        只传城市名本身或留空，不要加解释文字、代码块、换行或引号。
+        用户用中文说的城市名就原样传中文（如"纽约"不要写成"New York"）。
         """
+        place = location_util.clean_city(city)
+        if place:
+            text, tz_name, exact = location_util.local_time_text(place)
+            note = f"（{place}当地时间，{tz_name}）" if exact else f"（{place}：时区未收录，按北京时间估算）"
+            return text + note
         now = beijing_now()
         weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
         return now.strftime("%Y-%m-%d %H:%M:%S") + " " + weekdays[now.weekday()]
@@ -179,7 +195,7 @@ def build_tools(read_cache, search_cache=None, location_state=None):
         place = re.sub(r"^(我的位置是|用户在|位置：|城市：)", "", place).strip()
 
         if place:
-            info = {"city": place, "region": "", "country": "中国", "ok": True}
+            info = {"city": place, "region": "", "country": "", "ok": True}
             source = "用户指定"
         else:
             info = location_util.locate_by_ip()
@@ -192,9 +208,12 @@ def build_tools(read_cache, search_cache=None, location_state=None):
         lines = [location_util.describe_location(
             place, info.get("region", ""), info.get("country", ""), source)]
 
-        now = beijing_now()
-        weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
-        lines.append(f"当前时间（北京时间 UTC+8）：{now.strftime('%Y-%m-%d %H:%M:%S')} {weekdays[now.weekday()]}")
+        time_text, tz_name, exact = location_util.local_time_text(
+            place, info.get("country", ""))
+        if exact:
+            lines.append(f"{place}当地时间（{tz_name}）：{time_text}")
+        else:
+            lines.append(f"当地时间：{time_text}（未收录该城市时区，按北京时间估算）")
 
         if place:
             try:
@@ -412,6 +431,18 @@ class AgentSession:
                     answer = answer.strip()
                     while answer.startswith("`") or answer.endswith("`"):
                         answer = answer.lstrip("`").rstrip("`").strip()
+                    # 模型偶尔漏写 Final Answer，LangChain 把半截思考链当 output 返回。
+                    # 这种不是答案，命中就当格式错误处理，走下面的退避重试。
+                    if _looks_like_react_trace(answer):
+                        if attempt == MAX_ATTEMPTS:
+                            if on_status:
+                                on_status("本轮放弃：模型持续输出思考链片段，请换个问法再试。")
+                            return None
+                        delay = BASE_DELAY * (2 ** (attempt - 1))
+                        if on_status:
+                            on_status(f"[{attempt}/{MAX_ATTEMPTS}] 输出是思考链片段，{delay:.1f} 秒后重试...")
+                        time.sleep(delay)
+                        continue
                 return answer
             except (OutputParserException, ValueError) as exc:
                 # AgentExecutor 把 OutputParserException 包成 ValueError，两种都要抓。
@@ -420,6 +451,10 @@ class AgentSession:
                 if "output parsing error" not in msg.lower() and not isinstance(exc, OutputParserException):
                     raise  # 其他 ValueError 不吞
                 answer = _extract_answer_from_parse_error(msg)
+                # 兜底：恢复出来的也可能是半截思考链（尤其带反引号时），
+                # 命中就当没捞到，落到下面的退避重试，绝不直接返回给用户。
+                if answer and _looks_like_react_trace(answer):
+                    answer = None
                 if answer:
                     if trace is not None:
                         trace.append(f"[Final-Recovered] {answer}")

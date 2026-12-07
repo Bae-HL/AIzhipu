@@ -42,8 +42,8 @@ with st.sidebar:
     st.subheader("可用工具")
     st.markdown(
         "- calculator：算数学表达式\n"
-        "- get_current_date：取今天日期\n"
-        "- get_current_time：查现在几点（时分秒 + 星期）\n"
+        "- get_current_date：取今天日期（可指定城市，留空为北京时间）\n"
+        "- get_current_time：查几点（可指定城市，如「纽约几点」；留空为北京时间）\n"
         "- get_weather：查天气含明天预报（默认正定，也可指定城市）\n"
         "- get_user_location：获取我的位置，并给出当地时间和天气\n"
         "- read_file：读白名单目录里的 .txt / .md\n"
